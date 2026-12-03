@@ -10,11 +10,9 @@ export const environment = {
     storageBucket: 'recipesave-c6973.firebasestorage.app',
     messagingSenderId: '501291919688',
     appId: '1:501291919688:web:09e3d374caa86601c42b7d',
-    // Google Analytics is not turned on in the app (see the README); the id is kept for later.
+    // Used only if Google Analytics is added later; the app does not load it now.
     measurementId: 'G-HETH3C6CKB',
   },
-  // Google Cloud OAuth client (Web) used for Google sign-in with Drive access.
-  googleOAuthClientId: '',
   // Region of the free-scan Cloud Function.
   functionsRegion: 'us-central1',
 };

@@ -8,7 +8,7 @@ It stores no recipes on its own servers. Every user gets some free scanning each
 
 ## Status
 
-Milestone 1: the spike and an app skeleton. Nothing scans in the app yet.
+Milestone 2 in progress: Google sign-in with Drive access, the library folder picker, and saving a recipe as a Google Doc (try it from Settings). Nothing scans in the app yet. Gemini is the reader; the reader comparison in `spike/` was skipped.
 
 ## Layout
 
@@ -33,12 +33,14 @@ The service worker (offline use and "Add to Home Screen") is on only in producti
 
 ## Firebase setup
 
-1. The Firebase project is `recipesave-c6973` on the Blaze plan (Cloud Functions need it), already set in `.firebaserc`. The app is served from the Hosting site `recipesave7` (https://recipesave7.web.app); create that site under Hosting if it doesn't exist yet. Set a budget alert in Google Cloud Billing.
-2. Put the web app config in `app/src/environments/environment.ts`.
-3. `npm install -g firebase-tools`, then `firebase login`.
-4. Store the host's Gemini key as a secret: `firebase functions:secrets:set GEMINI_API_KEY`.
-5. Turn on App Check (reCAPTCHA Enterprise) for the web app, and Google sign-in under Authentication.
-6. Create the Firestore document `config/freeScans` in the console:
+1. The Firebase project is `recipesave-c6973` on the Blaze plan (Cloud Functions need it), already set in `.firebaserc`, and its web config is in `app/src/environments/environment.ts`. The app is served from the Hosting site `recipesave7` (https://recipesave7.web.app); create that site under Hosting if it doesn't exist yet. Set a budget alert in Google Cloud Billing.
+2. Authentication > Sign-in method: turn on **Google**. Under Authentication > Settings > Authorized domains, add `recipesave7.web.app` (localhost is there already).
+3. In Google Cloud console for the same project, enable the **Google Drive API**, **Google Docs API** and **Google Picker API**. If the browser API key (Credentials > "Browser key (auto created by Firebase)") has an API restriction list, add those three to it.
+4. Google Auth Platform (OAuth consent screen): add the scope `https://www.googleapis.com/auth/drive.file`, and while the app is in Testing, add yourself and other testers as test users (up to 100).
+5. `npm install -g firebase-tools`, then `firebase login`.
+6. Store the host's Gemini key as a secret: `firebase functions:secrets:set GEMINI_API_KEY`.
+7. Turn on App Check (reCAPTCHA Enterprise) for the web app.
+8. Create the Firestore document `config/freeScans` in the console:
 
    | Field | Type | Example |
    | --- | --- | --- |
@@ -50,7 +52,9 @@ The service worker (offline use and "Add to Home Screen") is on only in producti
    | `outputPricePerMTok` | number | `9` |
 
    Each user can spend up to `perUserWeeklyUsd` of free scans per week (ISO weeks, starting Monday 00:00 UTC), and all users together up to `monthlyTotalUsd` per calendar month. The values shown are the starting limits.
-7. `firebase deploy`.
+9. `firebase deploy`.
+
+Steps 2 to 4 are enough to try Drive saving locally: `cd app && npm start`, open http://localhost:4200/settings, sign in, choose a library folder, and press **Save test recipe**.
 
 ## License
 

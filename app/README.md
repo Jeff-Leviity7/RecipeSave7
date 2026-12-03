@@ -13,6 +13,9 @@ npm run build    # production build with the service worker, in dist/recipesave/
 
 - `src/app/app.*` is the shell: a header, the page, and a bottom tab bar sized for phones.
 - `src/app/pages/` has one file per screen in the plan: Batches, Capture, Review, Library, Settings. All but Settings are placeholders that say which milestone builds them.
+- `src/app/auth.service.ts` signs in with Google through Firebase Auth and asks for `drive.file` access; the Drive token lasts an hour and is renewed with a popup when needed.
+- `src/app/drive.service.ts` opens Google's folder picker and saves a recipe: the Doc in its type folder, shortcuts in extra type folders, photos in `_Originals`, and a data file in `_Data`.
+- `src/app/recipe.ts` and `src/app/recipe-doc.ts` define a recipe and build the Doc's HTML.
 - `src/app/settings.service.ts` keeps settings on the device (library folder, recipe types, default labels, the user's own Gemini key).
 - `src/app/firebase.ts` starts Firebase once `src/environments/environment.ts` has the web config.
 - `src/app/recipe-types.ts` is the starting list of recipe types.

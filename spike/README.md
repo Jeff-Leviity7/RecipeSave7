@@ -1,5 +1,7 @@
 # Milestone 1 spike
 
+> **Status (2026-11-29):** skipped. Gemini Flash was chosen as the reader without the comparison, and Drive saving moved into the app (Settings > Test saving). The RecipeSage import builder here is still useful until the app has its own export.
+
 Three checks before building the real app, plus one comparison. Each runs on its own.
 
 | Check | Question it answers | Command |
