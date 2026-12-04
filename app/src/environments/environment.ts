@@ -15,4 +15,10 @@ export const environment = {
   },
   // Region of the free-scan Cloud Function.
   functionsRegion: 'us-central1',
+  // reCAPTCHA Enterprise site key for App Check (Firebase console > App Check > Apps > web app).
+  // Empty: App Check is off and the free-scan function must run with ENFORCE_APP_CHECK=false.
+  appCheckSiteKey: '',
+  // Gemini model used when a scan runs on the user's own key. The free-scan model is set in
+  // Firestore config/freeScans instead, so it can change without a release.
+  geminiModel: 'gemini-3.8-flash',
 };

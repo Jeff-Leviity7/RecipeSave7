@@ -52,3 +52,14 @@ nav a.active {
   color: var(--accent);
   font-weight: 600;
 }
+
+nav a .count {
+  display: inline-block;
+  min-width: 1.2em;
+  padding: 0 0.3em;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 600;
+}

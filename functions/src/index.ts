@@ -8,18 +8,23 @@
 //
 // Starting values (Jeff, 2026-11-25): perUserWeeklyUsd 10, monthlyTotalUsd 200.
 // The config can be changed in the Firebase console without a release.
-// Status: first draft from milestone 1. The plan builds and tests it in milestone 4.
+// The app calls this first for every scan; when it says the limit is reached, the app uses the
+// user's own Gemini key (Settings) if there is one.
+//
+// App Check: on by default. To try the function before App Check is set up, put
+// ENFORCE_APP_CHECK=false in functions/.env and deploy again.
 
 import { initializeApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
-import { defineSecret } from 'firebase-functions/params';
+import { defineBoolean, defineSecret } from 'firebase-functions/params';
 import { GoogleGenAI } from '@google/genai';
-import { RECIPE_PROMPT, RECIPE_SCHEMA } from './recipe-schema';
+import { DEFAULT_RECIPE_TYPES, RECIPE_PROMPT, recipeSchema } from './recipe-schema';
 
 initializeApp();
 const db = getFirestore();
 const GEMINI_API_KEY = defineSecret('GEMINI_API_KEY');
+const ENFORCE_APP_CHECK = defineBoolean('ENFORCE_APP_CHECK', { default: true });
 
 interface FreeScanConfig {
   enabled: boolean;
@@ -32,16 +37,20 @@ interface FreeScanConfig {
 
 interface ScanRequest {
   images: { mimeType: string; base64: string }[];
+  /** The user's recipe type list (Settings), so Gemini suggests one of their own folders. */
+  types?: string[];
 }
 
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_RECIPE_TYPES = 60;
+const MAX_TYPE_LENGTH = 60;
 
 export const freeScan = onCall(
   {
     secrets: [GEMINI_API_KEY],
-    enforceAppCheck: true,
+    enforceAppCheck: ENFORCE_APP_CHECK,
     memory: '512MiB',
     timeoutSeconds: 120,
     maxInstances: 5,
@@ -51,6 +60,7 @@ export const freeScan = onCall(
     if (!uid) throw new HttpsError('unauthenticated', 'Sign in to use free scans.');
 
     const images = validate(request.data as ScanRequest);
+    const types = recipeTypes(request.data as ScanRequest);
     const config = await loadConfig();
     const now = new Date();
     const month = now.toISOString().slice(0, 7);
@@ -84,7 +94,7 @@ export const freeScan = onCall(
           parts: [...images.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.base64 } })), { text: RECIPE_PROMPT }],
         },
       ],
-      config: { responseMimeType: 'application/json', responseJsonSchema: RECIPE_SCHEMA },
+      config: { responseMimeType: 'application/json', responseJsonSchema: recipeSchema(types) },
     });
 
     const meta = response.usageMetadata ?? {};
@@ -142,6 +152,17 @@ function nextMondayUtc(date: Date): Date {
   const day = d.getUTCDay() || 7;
   d.setUTCDate(d.getUTCDate() + 8 - day);
   return d;
+}
+
+/** The user's type list, cleaned; the built-in list if none was sent. */
+function recipeTypes(data: ScanRequest | undefined): string[] {
+  const raw = Array.isArray(data?.types) ? data.types : [];
+  const types = raw
+    .filter((t): t is string => typeof t === 'string')
+    .map((t) => t.trim().slice(0, MAX_TYPE_LENGTH))
+    .filter(Boolean)
+    .slice(0, MAX_RECIPE_TYPES);
+  return types.length ? [...new Set(types)] : DEFAULT_RECIPE_TYPES;
 }
 
 function validate(data: ScanRequest | undefined): ScanRequest['images'] {

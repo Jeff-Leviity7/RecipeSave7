@@ -8,6 +8,11 @@
 
 <nav aria-label="Main">
   @for (tab of tabs; track tab.path) {
-    <a [routerLink]="tab.path" routerLinkActive="active">{{ tab.label }}</a>
+    <a [routerLink]="tab.path" routerLinkActive="active">
+      {{ tab.label }}
+      @if (tab.path === '/review' && scans.waiting()) {
+        <span class="count">{{ scans.waiting() }}</span>
+      }
+    </a>
   }
 </nav>

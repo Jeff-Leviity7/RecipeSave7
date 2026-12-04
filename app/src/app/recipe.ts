@@ -46,3 +46,33 @@ export function emptyRecipe(): Recipe {
     handwritten: false,
   };
 }
+
+/**
+ * Turns whatever the reader returned into a complete Recipe: missing fields become empty,
+ * list items are trimmed, and suggested types are kept only if they are in the user's list
+ * (matched without regard to case, written as the list writes them).
+ */
+export function normalizeRecipe(raw: unknown, types: readonly string[]): Recipe {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(text).filter(Boolean) : []);
+  const byLower = new Map(types.map((t) => [t.toLowerCase(), t]));
+  const suggested = list(r['suggestedTypes'])
+    .map((t) => byLower.get(t.toLowerCase()))
+    .filter((t): t is string => !!t);
+  return {
+    title: text(r['title']),
+    yield: text(r['yield']),
+    prepTime: text(r['prepTime']),
+    cookTime: text(r['cookTime']),
+    totalTime: text(r['totalTime']),
+    ovenTemperature: text(r['ovenTemperature']),
+    ingredients: list(r['ingredients']),
+    instructions: list(r['instructions']),
+    notes: text(r['notes']),
+    source: text(r['source']),
+    suggestedTypes: [...new Set(suggested)],
+    uncertainWords: [...new Set(list(r['uncertainWords']))],
+    handwritten: r['handwritten'] === true,
+  };
+}

@@ -8,7 +8,9 @@ It stores no recipes on its own servers. Every user gets some free scanning each
 
 ## Status
 
-Milestone 2 in progress: Google sign-in with Drive access, the library folder picker, and saving a recipe as a Google Doc (try it from Settings). Nothing scans in the app yet. Gemini is the reader; the reader comparison in `spike/` was skipped.
+The scan loop works end to end: **Capture** (camera or photos, several photos per card) → Gemini reads the card in the background → **Review** (fix the fields against the photo, pick the type) → **Save to Drive** as a Google Doc in the type's folder, with the original photos. Cards wait on the device (IndexedDB) until they are saved. Library and Batches are still placeholders.
+
+Each scan first tries a free scan through the `freeScan` Cloud Function (host's Gemini key, weekly and monthly dollar limits). If that is not possible and the user has put their own Gemini key in Settings, the browser calls Gemini directly with that key.
 
 ## Layout
 
@@ -16,7 +18,7 @@ Milestone 2 in progress: Google sign-in with Drive access, the library folder pi
 | --- | --- |
 | `spike/` | Milestone 1 experiments: Gemini vs Claude on real cards, creating a Doc in Drive from the browser, and a RecipeSage import file. See [spike/README.md](spike/README.md). |
 | `app/` | The Angular PWA (installable web app) that Firebase Hosting serves. |
-| `functions/` | The one Cloud Function, `freeScan`: reads a recipe on the host's Gemini key, up to a weekly dollar limit per user and a monthly total for everyone. First draft. |
+| `functions/` | The one Cloud Function, `freeScan`: reads a recipe on the host's Gemini key, up to a weekly dollar limit per user and a monthly total for everyone. |
 | `firebase.json`, `.firebaserc`, `firestore.rules` | Firebase Hosting, Functions and Firestore settings. Firestore holds only the free-scan config and spend totals; clients cannot read or write it. |
 
 ## Running the app
@@ -39,22 +41,30 @@ The service worker (offline use and "Add to Home Screen") is on only in producti
 4. Google Auth Platform (OAuth consent screen): add the scope `https://www.googleapis.com/auth/drive.file`, and while the app is in Testing, add yourself and other testers as test users (up to 100).
 5. `npm install -g firebase-tools`, then `firebase login`.
 6. Store the host's Gemini key as a secret: `firebase functions:secrets:set GEMINI_API_KEY`.
-7. Turn on App Check (reCAPTCHA Enterprise) for the web app.
-8. Create the Firestore document `config/freeScans` in the console:
+7. App Check, so only the app can use free scans:
+   1. In Google Cloud console, enable the **reCAPTCHA Enterprise API** and create a **website** key for `recipesave7.web.app`, `recipesave-c6973.web.app` and `localhost`.
+   2. Firebase console > App Check > Apps > the web app > **reCAPTCHA Enterprise**, paste the key, Save.
+   3. Put the same site key in `appCheckSiteKey` in `app/src/environments/environment.ts`.
+   4. For `ng serve` on localhost the app uses a debug token: open the browser console once, copy the "App Check debug token", and add it under App Check > Apps > Manage debug tokens.
+
+   To try free scans before App Check is set up, create `functions/.env` with `ENFORCE_APP_CHECK=false` and deploy the function. Remove it (or set `true`) before sharing the app.
+8. Firestore > Create database (production mode) if there isn't one yet. Then create the document `config/freeScans`:
 
    | Field | Type | Example |
    | --- | --- | --- |
    | `enabled` | boolean | `true` |
    | `perUserWeeklyUsd` | number | `10` |
    | `monthlyTotalUsd` | number | `200` |
-   | `model` | string | `gemini-3.5-flash` |
+   | `model` | string | `gemini-3.8-flash` |
    | `inputPricePerMTok` | number | `1.5` |
-   | `outputPricePerMTok` | number | `9` |
+   | `outputPricePerMTok` | number | `7.5` |
 
-   Each user can spend up to `perUserWeeklyUsd` of free scans per week (ISO weeks, starting Monday 00:00 UTC), and all users together up to `monthlyTotalUsd` per calendar month. The values shown are the starting limits.
-9. `firebase deploy`.
+   Each user can spend up to `perUserWeeklyUsd` of free scans per week (ISO weeks, starting Monday 00:00 UTC), and all users together up to `monthlyTotalUsd` per calendar month. The values shown are the starting limits. The prices are Gemini 3.8 Flash's list prices from January 2027 (it is half that until December 31, 2026), so the spend counts run a little high until then. The app's own-key scans use `geminiModel` in `environment.ts`.
+9. `firebase deploy` (or `firebase deploy --only functions,firestore` to leave Hosting alone).
 
 Steps 2 to 4 are enough to try Drive saving locally: `cd app && npm start`, open http://localhost:4200/settings, sign in, choose a library folder, and press **Save test recipe**.
+
+To scan locally you also need a reader: either paste your own Gemini key in Settings (from https://aistudio.google.com/apikey), or do steps 6 to 9 for free scans.
 
 ## License
 
