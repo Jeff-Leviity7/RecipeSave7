@@ -50,7 +50,11 @@ const MAX_TYPE_LENGTH = 60;
 export const freeScan = onCall(
   {
     secrets: [GEMINI_API_KEY],
-    enforceAppCheck: ENFORCE_APP_CHECK,
+    // App Check is checked in the handler instead, so the ENFORCE_APP_CHECK param is read at run time.
+    enforceAppCheck: false,
+    // Anyone may reach the URL (sign-in and App Check are checked inside). Set on every deploy, so a
+    // half-finished first deploy cannot leave the service private, which the browser reports as a CORS error.
+    invoker: 'public',
     memory: '512MiB',
     timeoutSeconds: 120,
     maxInstances: 5,
@@ -58,6 +62,9 @@ export const freeScan = onCall(
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError('unauthenticated', 'Sign in to use free scans.');
+    if (ENFORCE_APP_CHECK.value() && !request.app) {
+      throw new HttpsError('unauthenticated', 'Free scans only work from the RecipeSave7 app.');
+    }
 
     const images = validate(request.data as ScanRequest);
     const types = recipeTypes(request.data as ScanRequest);
