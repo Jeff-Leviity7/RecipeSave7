@@ -41,10 +41,28 @@ export function recipeSchema(types: readonly string[]) {
           'so the review screen can highlight them. Empty list if none.',
       ),
       handwritten: { type: 'boolean', description: 'True if most of the text is handwritten.' },
+      photoCrops: {
+        type: 'array',
+        description: 'One entry per photo: where the recipe card, or the recipe on the page, is in that photo.',
+        items: {
+          type: 'object',
+          properties: {
+            photo: { type: 'integer', description: 'Photo number, starting at 1, in the order given.' },
+            box: {
+              type: 'array',
+              items: { type: 'integer' },
+              minItems: 4,
+              maxItems: 4,
+              description: '[ymin, xmin, ymax, xmax] on a 0-1000 scale of the photo.',
+            },
+          },
+          required: ['photo', 'box'],
+        },
+      },
     },
     required: [
       'title', 'yield', 'prepTime', 'cookTime', 'totalTime', 'ovenTemperature', 'ingredients',
-      'instructions', 'notes', 'source', 'suggestedTypes', 'uncertainWords', 'handwritten',
+      'instructions', 'notes', 'source', 'suggestedTypes', 'uncertainWords', 'handwritten', 'photoCrops',
     ],
   };
 }
@@ -60,5 +78,8 @@ Transcribe faithfully:
 - Leave out nothing that is written on the card, but invent nothing that is not.
 - If the card continues on the back, join the text in reading order.
 - Pick suggestedTypes only from the allowed list.
+- In photoCrops, give for every photo the box around the whole recipe card, or on a book page around
+  this recipe (title to last line, with any notes beside it). Leave out the table, hands and background.
+  If the card or recipe fills the photo, give the whole photo: [0, 0, 1000, 1000].
 
 Return only the JSON object that matches the schema.`;

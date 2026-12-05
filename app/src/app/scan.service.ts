@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { Crop, cropImage } from './crop';
 import { DriveService } from './drive.service';
 import { ReadVia, ReaderService } from './reader.service';
 import { Recipe } from './recipe';
@@ -13,6 +14,8 @@ export interface ScanItem {
   createdAt: number;
   /** Card front and back, or book pages, in reading order. Full size, as taken. */
   photos: Blob[];
+  /** Per photo: the part to keep (Gemini's guess, adjustable on Review); null keeps it whole. */
+  crops?: (Crop | null)[];
   status: ScanStatus;
   /** The batch name from Capture, e.g. "Mom's recipe box". */
   source: string;
@@ -43,6 +46,9 @@ export class ScanService {
   readonly source = signal(readSource());
 
   private readonly urls = new WeakMap<Blob, string>();
+  /** Cropped preview images, by photo and crop. */
+  private readonly previews = signal<Record<string, string>>({});
+  private readonly previewsMaking = new Set<string>();
   private readonly persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly readQueue: string[] = [];
   private reading = 0;
@@ -121,16 +127,19 @@ export class ScanService {
     if (!item?.recipe) return;
     if (!libraryId) throw new Error('Choose a library folder in Settings first.');
     const recipe = tidy(item.recipe);
-    const saving = this.drive.saveRecipe(libraryId, {
-      recipe,
-      types: item.types,
-      labels: item.labels.map((l) => l.trim()).filter(Boolean),
-      source: item.source.trim(),
-      photos: item.photos,
-    });
+    const photosReady = Promise.all(item.photos.map((p, i) => cropImage(p, item.crops?.[i])));
+    // Ask for a fresh Drive token now, while the click still counts as a user action.
+    const tokenReady = this.drive.ready();
     this.patch(id, { status: 'saving', error: undefined, recipe }, true);
     try {
-      const saved = await saving;
+      await tokenReady;
+      const saved = await this.drive.saveRecipe(libraryId, {
+        recipe,
+        types: item.types,
+        labels: item.labels.map((l) => l.trim()).filter(Boolean),
+        source: item.source.trim(),
+        photos: await photosReady,
+      });
       this.patch(id, { status: 'saved', docUrl: saved.docUrl }, true);
     } catch (err) {
       this.patch(id, { status: 'ready', error: err instanceof Error ? err.message : String(err) }, true);
@@ -140,6 +149,22 @@ export class ScanService {
 
   get(id: string): ScanItem | undefined {
     return this.items().find((i) => i.id === id);
+  }
+
+  /** The photo as it will be saved: cropped, shrunk for the screen. Shows the whole photo until ready. */
+  previewUrl(photo: Blob, crop: Crop | null | undefined): string {
+    if (!crop) return this.photoUrl(photo);
+    const key = `${this.photoUrl(photo)}|${crop.x},${crop.y},${crop.width},${crop.height}`;
+    const ready = this.previews()[key];
+    if (ready) return ready;
+    if (!this.previewsMaking.has(key)) {
+      this.previewsMaking.add(key);
+      cropImage(photo, crop, 1200)
+        .then((b) => this.previews.update((m) => ({ ...m, [key]: URL.createObjectURL(b) })))
+        .catch(() => undefined)
+        .finally(() => this.previewsMaking.delete(key));
+    }
+    return this.photoUrl(photo);
   }
 
   /** An object URL for showing a photo; made once per photo. */
@@ -167,11 +192,11 @@ export class ScanService {
       this.reading++;
       this.reader
         .read(item.photos)
-        .then(({ recipe, via }) => {
+        .then(({ recipe, via, crops }) => {
           if (!this.get(id)) return;
           const types = recipe.suggestedTypes.slice(0, 2);
           const source = this.get(id)!.source || recipe.source;
-          this.patch(id, { status: 'ready', recipe, via, types, source, error: undefined }, true);
+          this.patch(id, { status: 'ready', recipe, via, crops, types, source, error: undefined }, true);
         })
         .catch((err) => {
           if (this.get(id)) this.patch(id, { status: 'error', error: err instanceof Error ? err.message : String(err) }, true);

@@ -3,6 +3,7 @@ import { FunctionsError, httpsCallable } from 'firebase/functions';
 import { environment } from '../environments/environment';
 import { AuthService } from './auth.service';
 import { blobToDataUri, shrinkImage } from './drive.service';
+import { Crop, cropsFromReader } from './crop';
 import { FirebaseService } from './firebase';
 import { Recipe, normalizeRecipe } from './recipe';
 import { RECIPE_PROMPT, recipeSchema } from './recipe-schema';
@@ -18,6 +19,8 @@ export type ReadVia = 'free' | 'own-key';
 export interface ReadResult {
   recipe: Recipe;
   via: ReadVia;
+  /** Where the recipe is in each photo, as Gemini saw it; null keeps the whole photo. */
+  crops: (Crop | null)[];
 }
 
 interface FreeScanResponse {
@@ -51,6 +54,11 @@ export class ReaderService {
   async read(photos: Blob[]): Promise<ReadResult> {
     if (!photos.length) throw new Error('Add a photo of the card first.');
     const images = await Promise.all(photos.slice(0, MAX_PHOTOS_PER_CARD).map(toImagePart));
+    const result = (raw: unknown, via: ReadVia): ReadResult => ({
+      recipe: normalizeRecipe(raw, types),
+      via,
+      crops: cropsFromReader((raw as { photoCrops?: unknown } | null)?.photoCrops, photos.length),
+    });
     const types = this.settings().recipeTypes;
     const key = this.settings().geminiApiKey;
 
@@ -64,23 +72,23 @@ export class ReaderService {
         const res = await call({ images, types });
         this.freeLeftUsd.set(res.data.remainingThisWeekUsd);
         this.freeProblem.set(null);
-        return { recipe: normalizeRecipe(res.data.recipe, types), via: 'free' };
+        return result(res.data.recipe, 'free');
       } catch (err) {
         const problem = freeScanProblem(err);
         this.freeProblem.set(problem);
         if (!key || (err instanceof FunctionsError && err.code === 'functions/invalid-argument')) {
-          throw new Error(key ? problem : `${problem} You can also add your own Gemini key in Settings.`);
+          throw new Error(key || /gemini key/i.test(problem) ? problem : `${problem} You can also add your own Gemini key in Settings.`);
         }
       }
     } else if (!key) {
       throw new Error('Sign in with Google in Settings to use free scans, or add your own Gemini key there.');
     }
 
-    return { recipe: await this.readWithOwnKey(images, types, key), via: 'own-key' };
+    return result(await this.readWithOwnKey(images, types, key), 'own-key');
   }
 
   /** Calls the Gemini API straight from the browser. The key goes only to Google. */
-  private async readWithOwnKey(images: ImagePart[], types: string[], key: string): Promise<Recipe> {
+  private async readWithOwnKey(images: ImagePart[], types: string[], key: string): Promise<unknown> {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${environment.geminiModel}:generateContent`;
     const res = await fetch(url, {
       method: 'POST',
@@ -108,7 +116,7 @@ export class ReaderService {
       .map((p) => p.text)
       .join('');
     try {
-      return normalizeRecipe(JSON.parse(text), types);
+      return JSON.parse(text);
     } catch {
       throw new Error('Gemini returned something that was not a recipe. Read the card again.');
     }
@@ -128,6 +136,7 @@ function freeScanProblem(err: unknown): string {
     case 'functions/resource-exhausted':
     case 'functions/failed-precondition':
     case 'functions/invalid-argument':
+    case 'functions/unavailable':
       return err.message; // the function's own wording, e.g. "Your free scans for this week are used up..."
     case 'functions/not-found':
       return 'Free scans are not set up on this site yet.';

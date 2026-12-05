@@ -8,7 +8,7 @@ It stores no recipes on its own servers. Every user gets some free scanning each
 
 ## Status
 
-The scan loop works end to end: **Capture** (camera or photos, several photos per card) → Gemini reads the card in the background → **Review** (fix the fields against the photo, pick the type) → **Save to Drive** as a Google Doc in the type's folder, with the original photos. Cards wait on the device (IndexedDB) until they are saved. Library and Batches are still placeholders.
+The scan loop works end to end: **Capture** (camera or photos, several photos per card) → Gemini reads the card in the background → **Review** (fix the fields against the photo, pick the type) → **Save to Drive** as a Google Doc in the type's folder, with the original photos. Gemini also finds the card (or the recipe on a book page) in each photo, and the photo is cropped to it before saving; **Adjust crop** on Review fixes a bad crop. Cards wait on the device (IndexedDB) until they are saved. Library and Batches are still placeholders.
 
 Each scan first tries a free scan through the `freeScan` Cloud Function (host's Gemini key, weekly and monthly dollar limits). If that is not possible and the user has put their own Gemini key in Settings, the browser calls Gemini directly with that key.
 
@@ -60,7 +60,7 @@ The service worker (offline use and "Add to Home Screen") is on only in producti
    | `outputPricePerMTok` | number | `7.5` |
 
    Each user can spend up to `perUserWeeklyUsd` of free scans per week (ISO weeks, starting Monday 00:00 UTC), and all users together up to `monthlyTotalUsd` per calendar month. The values shown are the starting limits. The prices are Gemini 3.8 Flash's list prices from January 2027 (it is half that until December 31, 2026), so the spend counts run a little high until then. The app's own-key scans use `geminiModel` in `environment.ts`.
-9. `firebase deploy` (or `firebase deploy --only functions,firestore` to leave Hosting alone).
+9. `npm --prefix functions install` once, then `firebase deploy` (or `firebase deploy --only functions,firestore` to leave Hosting alone). `firebase functions:list` should then show `freeScan` in `us-central1`. Until it does, the app's call to it fails with a CORS error in the browser console, because a function that doesn't exist answers without CORS headers.
 
 Steps 2 to 4 are enough to try Drive saving locally: `cd app && npm start`, open http://localhost:4200/settings, sign in, choose a library folder, and press **Save test recipe**.
 

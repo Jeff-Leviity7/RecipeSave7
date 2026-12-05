@@ -16,6 +16,7 @@
 
 import { initializeApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { logger } from 'firebase-functions';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { defineBoolean, defineSecret } from 'firebase-functions/params';
 import { GoogleGenAI } from '@google/genai';
@@ -76,7 +77,7 @@ export const freeScan = onCall(
 
     // Check limits before spending. A few scans running at the same moment can each pass this check,
     // so the overrun is at most a few cents; the totals below are still exact.
-    const [userSnap, monthSnap] = await db.getAll(userRef, monthRef);
+    const [userSnap, monthSnap] = await firestore('reading the spend totals', () => db.getAll(userRef, monthRef));
     const userSpent = userSnap.get('spentUsd') ?? 0;
     const monthSpent = monthSnap.get('spentUsd') ?? 0;
     if (userSpent >= config.perUserWeeklyUsd) {
@@ -93,7 +94,7 @@ export const freeScan = onCall(
     }
 
     const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY.value() });
-    const response = await ai.models.generateContent({
+    const response = await gemini(config.model, () => ai.models.generateContent({
       model: config.model,
       contents: [
         {
@@ -102,7 +103,7 @@ export const freeScan = onCall(
         },
       ],
       config: { responseMimeType: 'application/json', responseJsonSchema: recipeSchema(types) },
-    });
+    }));
 
     const meta = response.usageMetadata ?? {};
     const inputTokens = meta.promptTokenCount ?? 0;
@@ -110,12 +111,15 @@ export const freeScan = onCall(
     const costUsd = (inputTokens * config.inputPricePerMTok + outputTokens * config.outputPricePerMTok) / 1e6;
 
     const add = { spentUsd: FieldValue.increment(costUsd), scans: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() };
-    await Promise.all([userRef.set(add, { merge: true }), monthRef.set(add, { merge: true })]);
+    await firestore('adding to the spend totals', () =>
+      Promise.all([userRef.set(add, { merge: true }), monthRef.set(add, { merge: true })]),
+    );
 
     let recipe: unknown;
     try {
       recipe = JSON.parse(response.text ?? '');
     } catch {
+      logger.error('Gemini returned text that is not JSON', { text: response.text?.slice(0, 500) });
       throw new HttpsError('internal', 'The reader returned something that was not a recipe. Try the photo again.');
     }
     return {
@@ -127,7 +131,7 @@ export const freeScan = onCall(
 );
 
 async function loadConfig(): Promise<FreeScanConfig> {
-  const snap = await db.doc('config/freeScans').get();
+  const snap = await firestore('reading config/freeScans', () => db.doc('config/freeScans').get());
   const c = snap.data() as Partial<FreeScanConfig> | undefined;
   if (
     !c?.enabled ||
@@ -137,11 +141,59 @@ async function loadConfig(): Promise<FreeScanConfig> {
     typeof c.inputPricePerMTok !== 'number' ||
     typeof c.outputPricePerMTok !== 'number'
   ) {
+    logger.error('config/freeScans is missing, turned off, or has a field of the wrong type (numbers must be Number, not String)', {
+      exists: snap.exists,
+      config: c ?? null,
+    });
     throw new HttpsError('failed-precondition', 'Free scans are not available right now. You can add your own Gemini key in Settings.', {
       reason: 'disabled',
     });
   }
   return c as FreeScanConfig;
+}
+
+/** Runs a Firestore call; on failure logs the real error and tells the app plainly. */
+async function firestore<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    // Code 5 NOT_FOUND here usually means the Firestore database has not been created yet.
+    logger.error(`Firestore failed while ${what}`, err);
+    throw new HttpsError('failed-precondition', 'Free scans are not set up on the server yet. You can add your own Gemini key in Settings.', {
+      reason: 'firestore',
+    });
+  }
+}
+
+/** Calls Gemini; on failure logs Google's message (bad key, unknown model, quota) and tells the app plainly. */
+async function gemini<T>(model: string, fn: () => Promise<T>): Promise<T> {
+  // Gemini answers 503 (overloaded) or 500 now and then; those usually work a moment later.
+  const waits = [1500, 4000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if ((status === 503 || status === 500) && attempt < waits.length) {
+        logger.warn(`Gemini ${status}, retrying (model ${model})`, { message: (err as Error)?.message });
+        await new Promise((r) => setTimeout(r, waits[attempt]));
+        continue;
+      }
+      return geminiFailed(model, status, err);
+    }
+  }
+}
+
+function geminiFailed(model: string, status: number | undefined, err: unknown): never {
+  logger.error(`Gemini call failed (model ${model}, status ${status ?? 'unknown'})`, err);
+  if (status === 429) {
+    throw new HttpsError('resource-exhausted', 'The free reader is busy. Wait a minute and read the card again.', { reason: 'gemini-rate' });
+  }
+  const message =
+    status === 503 || status === 500
+      ? 'Gemini is overloaded right now. Read the card again in a minute.'
+      : `The free reader is not working right now (Gemini error ${status ?? 'unknown'}).`;
+  throw new HttpsError('unavailable', message, { reason: 'gemini', status: status ?? null });
 }
 
 /** ISO 8601 week id such as "2026-W48". Weeks start on Monday (UTC). */

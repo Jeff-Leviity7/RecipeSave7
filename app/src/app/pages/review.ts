@@ -1,6 +1,8 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { AuthService } from '../auth.service';
+import { Crop } from '../crop';
+import { CropEditor } from '../crop-editor';
 import { Recipe } from '../recipe';
 import { ScanItem, ScanService } from '../scan.service';
 import { SettingsService } from '../settings.service';
@@ -10,7 +12,7 @@ type TextField = 'title' | 'yield' | 'prepTime' | 'cookTime' | 'totalTime' | 'ov
 /** Review: check what Gemini read against the photo, pick the type, then save the Doc to Drive. */
 @Component({
   selector: 'app-review',
-  imports: [RouterLink],
+  imports: [RouterLink, CropEditor],
   template: `
     <h1>Review</h1>
 
@@ -32,8 +34,8 @@ type TextField = 'title' | 'yield' | 'prepTime' | 'cookTime' | 'totalTime' | 'ov
       <ul class="queue" aria-label="Cards">
         @for (item of scans.items(); track item.id) {
           <li>
-            <button type="button" [class.selected]="item.id === selected()?.id" (click)="selectedId.set(item.id)">
-              <img [src]="scans.photoUrl(item.photos[0])" alt="" />
+            <button type="button" [class.selected]="item.id === selected()?.id" (click)="selectedId.set(item.id); cropping.set(null)">
+              <img [src]="scans.previewUrl(item.photos[0], item.crops?.[0])" alt="" />
               <span class="name">{{ item.recipe?.title || 'Card' }}</span>
               <span class="badge {{ item.status }}">{{ statusLabel[item.status] }}</span>
             </button>
@@ -49,9 +51,21 @@ type TextField = 'title' | 'yield' | 'prepTime' | 'cookTime' | 'totalTime' | 'ov
       <article class="editor">
         <div class="photos">
           @for (p of item.photos; track $index; let i = $index) {
-            <a [href]="scans.photoUrl(p)" target="_blank" rel="noopener" title="Open full size">
-              <img [src]="scans.photoUrl(p)" alt="Card photo {{ i + 1 }}" />
-            </a>
+            @if (cropping() === i) {
+              <app-crop-editor [src]="scans.photoUrl(p)" [crop]="item.crops?.[i]" (done)="setCrop(item, i, $event)" (cancel)="cropping.set(null)" />
+            } @else {
+              <figure>
+                <a [href]="scans.photoUrl(p)" target="_blank" rel="noopener" title="Open the whole photo">
+                  <img [src]="scans.previewUrl(p, item.crops?.[i])" alt="Card photo {{ i + 1 }}" />
+                </a>
+                @if (item.status !== 'saving' && item.status !== 'saved' && item.status !== 'reading') {
+                  <figcaption>
+                    {{ item.crops?.[i] ? 'Cropped to the recipe.' : 'Whole photo.' }}
+                    <button type="button" class="link" (click)="cropping.set(i)">Adjust crop</button>
+                  </figcaption>
+                }
+              </figure>
+            }
           }
         </div>
 
@@ -165,6 +179,8 @@ type TextField = 'title' | 'yield' | 'prepTime' | 'cookTime' | 'totalTime' | 'ov
     .photos { display: grid; gap: 0.5rem; align-content: start; align-self: start; }
     .photos a { display: block; }
     .photos img { width: 100%; border-radius: 6px; border: 1px solid var(--line); display: block; }
+    figure { margin: 0; }
+    figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 0.25rem; }
     fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.75rem; }
     label { display: grid; gap: 0.25rem; }
     input[type='text'], textarea { font: inherit; padding: 0.5rem; width: 100%; box-sizing: border-box; }
@@ -190,6 +206,8 @@ export class ReviewPage {
   protected readonly auth = inject(AuthService);
   protected readonly settings = inject(SettingsService).settings;
   protected readonly selectedId = signal<string | null>(null);
+  /** Index of the photo whose crop box is open. */
+  protected readonly cropping = signal<number | null>(null);
   protected readonly statusLabel: Record<ScanItem['status'], string> = {
     reading: 'Reading…',
     ready: 'To review',
@@ -233,6 +251,12 @@ export class ReviewPage {
 
   protected source(item: ScanItem, event: Event): void {
     this.scans.patch(item.id, { source: (event.target as HTMLInputElement).value });
+  }
+
+  protected setCrop(item: ScanItem, index: number, crop: Crop | null): void {
+    const crops = item.photos.map((_, i) => (i === index ? crop : (item.crops?.[i] ?? null)));
+    this.scans.patch(item.id, { crops }, true);
+    this.cropping.set(null);
   }
 
   protected toggleType(item: ScanItem, type: string): void {

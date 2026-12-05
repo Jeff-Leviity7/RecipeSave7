@@ -130,6 +130,11 @@ export class DriveService {
    *   <library>/_Originals/<title> 1.jpg ...   full-size photos
    *   <library>/_Data/<title>.json             the recipe data, for exports
    */
+  /** Makes sure there is a Drive token, asking Google for one if needed (call during a click). */
+  async ready(): Promise<void> {
+    await this.auth.driveToken();
+  }
+
   async saveRecipe(libraryId: string, item: RecipeToSave): Promise<SavedRecipe> {
     await this.auth.driveToken(); // ask for a fresh token now, while the click still counts as a user action
     const types = item.types.length ? item.types : ['Other'];

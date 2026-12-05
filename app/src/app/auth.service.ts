@@ -17,6 +17,7 @@ export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const TOKEN_KEY = 'recipesave.driveToken';
 // Google access tokens last an hour; refresh a little early.
 const TOKEN_LIFETIME_MS = 55 * 60 * 1000;
+const EARLY_MS = 5 * 60 * 1000;
 
 interface StoredToken {
   uid: string;
@@ -27,7 +28,9 @@ interface StoredToken {
 /**
  * Google sign-in through Firebase Auth, asking for Drive access at the same time.
  * Firebase keeps the user signed in; the Drive access token is separate and lasts an hour,
- * after which the next Drive call asks Google for a new one (usually a popup that closes itself).
+ * after which the next Drive call asks Google for a new one (a popup that closes itself when the
+ * browser is still signed in to that Google account). The token is kept in localStorage so new
+ * tabs and a reopened PWA can use it until it expires.
  */
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -50,16 +53,20 @@ export class AuthService {
     });
   }
 
-  private provider(): GoogleAuthProvider {
+  /**
+   * First sign-in shows Google's account chooser. Renewing the Drive token names the signed-in
+   * account instead, so Google can approve it without asking again.
+   */
+  private provider(email?: string | null): GoogleAuthProvider {
     const p = new GoogleAuthProvider();
     p.addScope(DRIVE_SCOPE);
-    p.setCustomParameters({ prompt: 'select_account' });
+    p.setCustomParameters(email ? { login_hint: email } : { prompt: 'select_account' });
     return p;
   }
 
   async signIn(): Promise<void> {
     const result = await signInWithPopup(this.requireAuth(), this.provider());
-    this.keepToken(result.user.uid, GoogleAuthProvider.credentialFromResult(result)?.accessToken);
+    this.keepToken(result.user.uid, GoogleAuthProvider.credentialFromResult(result)?.accessToken, expiresIn(result));
   }
 
   async signOut(): Promise<void> {
@@ -74,9 +81,14 @@ export class AuthService {
     if (!forceRefresh && this.stored && this.stored.uid === user.uid && this.stored.expiresAt > Date.now()) {
       return this.stored.token;
     }
-    const result = await reauthenticateWithPopup(user, this.provider());
+    console.info(
+      `RecipeSave7: asking Google for a new Drive token (${
+        forceRefresh ? 'Drive refused the last one' : !this.stored ? 'none kept' : this.stored.uid !== user.uid ? 'other account' : 'expired'
+      }).`,
+    );
+    const result = await reauthenticateWithPopup(user, this.provider(user.email));
     const token = GoogleAuthProvider.credentialFromResult(result)?.accessToken;
-    this.keepToken(user.uid, token);
+    this.keepToken(user.uid, token, expiresIn(result));
     if (!token) throw new Error('Google did not grant Drive access. Sign in again and allow Drive.');
     return token;
   }
@@ -86,11 +98,11 @@ export class AuthService {
     return this.auth;
   }
 
-  private keepToken(uid: string, token: string | undefined): void {
+  private keepToken(uid: string, token: string | undefined, lifetimeMs = TOKEN_LIFETIME_MS): void {
     if (!token) return;
-    this.stored = { uid, token, expiresAt: Date.now() + TOKEN_LIFETIME_MS };
+    this.stored = { uid, token, expiresAt: Date.now() + lifetimeMs };
     try {
-      sessionStorage.setItem(TOKEN_KEY, JSON.stringify(this.stored));
+      localStorage.setItem(TOKEN_KEY, JSON.stringify(this.stored));
     } catch {
       // Without storage the token lasts for this page only.
     }
@@ -99,7 +111,7 @@ export class AuthService {
   private clearToken(): void {
     this.stored = null;
     try {
-      sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
     } catch {
       // Nothing stored.
     }
@@ -107,10 +119,17 @@ export class AuthService {
 
   private loadToken(): StoredToken | null {
     try {
-      const raw = sessionStorage.getItem(TOKEN_KEY);
+      sessionStorage.removeItem(TOKEN_KEY); // where earlier builds kept it
+      const raw = localStorage.getItem(TOKEN_KEY);
       return raw ? (JSON.parse(raw) as StoredToken) : null;
     } catch {
       return null;
     }
   }
+}
+
+/** How long Google says the access token lasts, less a margin; the usual hour if it doesn't say. */
+function expiresIn(result: unknown): number {
+  const seconds = Number((result as { _tokenResponse?: { oauthExpireIn?: number } })?._tokenResponse?.oauthExpireIn);
+  return seconds > 600 ? seconds * 1000 - EARLY_MS : TOKEN_LIFETIME_MS;
 }
