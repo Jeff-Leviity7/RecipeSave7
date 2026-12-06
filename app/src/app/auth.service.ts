@@ -74,6 +74,12 @@ export class AuthService {
     if (this.auth) await signOut(this.auth);
   }
 
+  /** True when a Drive token is kept and still valid, so Drive calls won't need a popup. */
+  hasDriveToken(): boolean {
+    const user = this.user();
+    return !!user && !!this.stored && this.stored.uid === user.uid && this.stored.expiresAt > Date.now();
+  }
+
   /** A valid Drive access token, asking Google again if the last one has expired. */
   async driveToken(forceRefresh = false): Promise<string> {
     const user = this.user();

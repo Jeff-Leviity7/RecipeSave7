@@ -200,6 +200,36 @@ export class DriveService {
     return Object.keys(doc.inlineObjects ?? {}).length;
   }
 
+  // ---------- Reading the library ----------
+
+  /** Every file matching a Drive search, following pages. `fields` names the file fields wanted. */
+  async list<T>(q: string, fields: string): Promise<T[]> {
+    const out: T[] = [];
+    let pageToken = '';
+    do {
+      const page = await this.call<{ files: T[]; nextPageToken?: string }>(
+        `${DRIVE}/files?${ALL_DRIVES}&includeItemsFromAllDrives=true&corpora=allDrives&pageSize=1000` +
+          `&fields=nextPageToken,files(${fields})&q=${encodeURIComponent(q)}` +
+          (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''),
+      );
+      out.push(...page.files);
+      pageToken = page.nextPageToken ?? '';
+    } while (pageToken);
+    return out;
+  }
+
+  /** A file's contents. */
+  async download(fileId: string): Promise<Blob> {
+    const token = await this.auth.driveToken();
+    let res = await fetch(`${DRIVE}/files/${fileId}?alt=media&${ALL_DRIVES}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (res.status === 401) {
+      const fresh = await this.auth.driveToken(true);
+      res = await fetch(`${DRIVE}/files/${fileId}?alt=media&${ALL_DRIVES}`, { headers: { Authorization: `Bearer ${fresh}` } });
+    }
+    if (!res.ok) throw new Error(`Google Drive said ${res.status}: ${await res.text()}`);
+    return res.blob();
+  }
+
   // ---------- Plumbing ----------
 
   private async upload(metadata: object, body: Blob, fields = 'id'): Promise<{ id: string; webViewLink?: string }> {

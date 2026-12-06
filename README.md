@@ -56,6 +56,7 @@ The service worker (offline use and "Add to Home Screen") is on only in producti
    | `perUserWeeklyUsd` | number | `10` |
    | `monthlyTotalUsd` | number | `200` |
    | `model` | string | `gemini-3.8-flash` |
+   | `fallbackModel` | string | `gemini-3.6-flash` (optional; tried when `model` is overloaded or slow) |
    | `inputPricePerMTok` | number | `1.5` |
    | `outputPricePerMTok` | number | `7.5` |
 

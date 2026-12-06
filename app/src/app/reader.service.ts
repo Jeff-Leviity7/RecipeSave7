@@ -54,11 +54,13 @@ export class ReaderService {
   async read(photos: Blob[]): Promise<ReadResult> {
     if (!photos.length) throw new Error('Add a photo of the card first.');
     const images = await Promise.all(photos.slice(0, MAX_PHOTOS_PER_CARD).map(toImagePart));
-    const result = (raw: unknown, via: ReadVia): ReadResult => ({
-      recipe: normalizeRecipe(raw, types),
-      via,
-      crops: cropsFromReader((raw as { photoCrops?: unknown } | null)?.photoCrops, photos.length),
-    });
+    const result = (raw: unknown, via: ReadVia): ReadResult => {
+      const photoCrops = (raw as { photoCrops?: unknown } | null)?.photoCrops;
+      const crops = cropsFromReader(photoCrops, photos.length);
+      // Shows in the browser console what Gemini said about the card's position, to check crops.
+      console.info('RecipeSave7: Gemini photoCrops', JSON.stringify(photoCrops ?? null), '→ crops', JSON.stringify(crops));
+      return { recipe: normalizeRecipe(raw, types), via, crops };
+    };
     const types = this.settings().recipeTypes;
     const key = this.settings().geminiApiKey;
 
@@ -67,7 +69,7 @@ export class ReaderService {
         const call = httpsCallable<{ images: ImagePart[]; types: string[] }, FreeScanResponse>(
           this.firebase.functions,
           'freeScan',
-          { timeout: 150_000 },
+          { timeout: 310_000 }, // a bit longer than the function's own 300 s limit
         );
         const res = await call({ images, types });
         this.freeLeftUsd.set(res.data.remainingThisWeekUsd);
@@ -100,7 +102,13 @@ export class ReaderService {
             parts: [...images.map((i) => ({ inlineData: { mimeType: i.mimeType, data: i.base64 } })), { text: RECIPE_PROMPT }],
           },
         ],
-        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: recipeSchema(types) },
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseJsonSchema: recipeSchema(types),
+          // Copying a card needs little reasoning; low thinking is much faster and cheaper.
+          thinkingConfig: { thinkingLevel: 'LOW' },
+          maxOutputTokens: 8192, // a card is a few hundred tokens; stops a runaway answer
+        },
       }),
     });
     const body = await res.json().catch(() => null);
@@ -144,6 +152,11 @@ function freeScanProblem(err: unknown): string {
       return 'Free scans need you signed in with Google (Settings), from the RecipeSave7 app itself.';
     case 'functions/deadline-exceeded':
       return 'The free scan took too long. Read the card again.';
+    case 'functions/internal':
+      // A gateway timeout or crash reaches the app as a bare "internal".
+      return err.message && err.message !== 'internal'
+        ? err.message
+        : 'The free scan failed on the server (it may have taken too long). Read the card again.';
     default:
       return `The free scan did not work (${err.message}).`;
   }

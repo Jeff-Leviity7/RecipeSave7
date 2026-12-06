@@ -19,7 +19,7 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { defineBoolean, defineSecret } from 'firebase-functions/params';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { DEFAULT_RECIPE_TYPES, RECIPE_PROMPT, recipeSchema } from './recipe-schema';
 
 initializeApp();
@@ -32,6 +32,8 @@ interface FreeScanConfig {
   perUserWeeklyUsd: number;
   monthlyTotalUsd: number;
   model: string;
+  /** Tried when `model` is overloaded or too slow. Optional; defaults to FALLBACK_MODEL. */
+  fallbackModel?: string;
   inputPricePerMTok: number;
   outputPricePerMTok: number;
 }
@@ -46,6 +48,11 @@ const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_RECIPE_TYPES = 60;
+/** Per-attempt time limits; together they stay inside the function's 300 s. */
+const ATTEMPT_TIMEOUTS_MS = [75_000, 90_000, 90_000];
+/** The previous Gemini Flash, same price; used when the main model is overloaded or slow. */
+const FALLBACK_MODEL = 'gemini-3.6-flash';
+const MAX_OUTPUT_TOKENS = 8192;
 const MAX_TYPE_LENGTH = 60;
 
 export const freeScan = onCall(
@@ -57,7 +64,8 @@ export const freeScan = onCall(
     // half-finished first deploy cannot leave the service private, which the browser reports as a CORS error.
     invoker: 'public',
     memory: '512MiB',
-    timeoutSeconds: 120,
+    // Room for a slow Gemini answer plus two retries; the app waits a little longer than this.
+    timeoutSeconds: 300,
     maxInstances: 5,
   },
   async (request) => {
@@ -93,22 +101,42 @@ export const freeScan = onCall(
       });
     }
 
+    const started = Date.now();
     const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY.value() });
-    const response = await gemini(config.model, () => ai.models.generateContent({
-      model: config.model,
+    const { response, model } = await gemini(modelsToTry(config), (model, abortSignal) => ai.models.generateContent({
+      model,
       contents: [
         {
           role: 'user',
           parts: [...images.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.base64 } })), { text: RECIPE_PROMPT }],
         },
       ],
-      config: { responseMimeType: 'application/json', responseJsonSchema: recipeSchema(types) },
+      config: {
+        responseMimeType: 'application/json',
+        responseJsonSchema: recipeSchema(types),
+        // Copying a card needs little reasoning; low thinking is much faster and cheaper.
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        // A card is a few hundred tokens of JSON; a cap stops a runaway answer from taking minutes.
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        // Stops a slow attempt from this side, so the next model can be tried in time.
+        abortSignal,
+      },
     }));
 
     const meta = response.usageMetadata ?? {};
     const inputTokens = meta.promptTokenCount ?? 0;
     const outputTokens = (meta.candidatesTokenCount ?? 0) + (meta.thoughtsTokenCount ?? 0);
     const costUsd = (inputTokens * config.inputPricePerMTok + outputTokens * config.outputPricePerMTok) / 1e6;
+    const finishReason = response.candidates?.[0]?.finishReason;
+    logger.info('freeScan read', {
+      model,
+      finishReason,
+      ms: Date.now() - started,
+      photos: images.length,
+      inputTokens,
+      outputTokens,
+      costUsd,
+    });
 
     const add = { spentUsd: FieldValue.increment(costUsd), scans: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() };
     await firestore('adding to the spend totals', () =>
@@ -122,6 +150,7 @@ export const freeScan = onCall(
       logger.error('Gemini returned text that is not JSON', { text: response.text?.slice(0, 500) });
       throw new HttpsError('internal', 'The reader returned something that was not a recipe. Try the photo again.');
     }
+    logger.info('freeScan photoCrops', { photoCrops: (recipe as { photoCrops?: unknown } | null)?.photoCrops ?? null });
     return {
       recipe,
       costUsd,
@@ -166,22 +195,45 @@ async function firestore<T>(what: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** Calls Gemini; on failure logs Google's message (bad key, unknown model, quota) and tells the app plainly. */
-async function gemini<T>(model: string, fn: () => Promise<T>): Promise<T> {
-  // Gemini answers 503 (overloaded) or 500 now and then; those usually work a moment later.
-  const waits = [1500, 4000];
-  for (let attempt = 0; ; attempt++) {
+/** Main model, then the fallback, then the main model once more. */
+function modelsToTry(config: FreeScanConfig): string[] {
+  const fallback = config.fallbackModel || FALLBACK_MODEL;
+  return fallback === config.model ? [config.model, config.model, config.model] : [config.model, fallback, config.model];
+}
+
+/**
+ * Calls Gemini, moving on to the next model when one is overloaded (500, 503), past its deadline (504)
+ * or slower than its time limit. Other errors (bad key, bad request) stop at once.
+ */
+async function gemini<T>(
+  models: string[],
+  call: (model: string, abortSignal: AbortSignal) => Promise<T>,
+): Promise<{ response: T; model: string }> {
+  let last: { model: string; status?: number; err: unknown } | undefined;
+  for (const [i, model] of models.entries()) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 1500));
+    const started = Date.now();
     try {
-      return await fn();
+      return { response: await call(model, AbortSignal.timeout(ATTEMPT_TIMEOUTS_MS[i])), model };
     } catch (err) {
       const status = (err as { status?: number })?.status;
-      if ((status === 503 || status === 500) && attempt < waits.length) {
-        logger.warn(`Gemini ${status}, retrying (model ${model})`, { message: (err as Error)?.message });
-        await new Promise((r) => setTimeout(r, waits[attempt]));
-        continue;
-      }
-      return geminiFailed(model, status, err);
+      const slow = isTimeout(err);
+      logger.warn(`Gemini attempt ${i + 1} failed (model ${model}, ${slow ? 'too slow' : `status ${status ?? 'unknown'}`}, ${Date.now() - started} ms)`, {
+        message: (err as Error)?.message,
+      });
+      last = { model, status, err };
+      if (!slow && status !== 500 && status !== 503 && status !== 504) break;
     }
   }
+  if (last && isTimeout(last.err)) {
+    throw new HttpsError('deadline-exceeded', 'Gemini is very slow right now. Read the card again in a few minutes.', { reason: 'gemini-timeout' });
+  }
+  return geminiFailed(last?.model ?? models[0], last?.status, last?.err);
+}
+
+function isTimeout(err: unknown): boolean {
+  const e = err as { name?: string; message?: string };
+  return e?.name === 'AbortError' || e?.name === 'TimeoutError' || /aborted|timed? ?out/i.test(e?.message ?? '');
 }
 
 function geminiFailed(model: string, status: number | undefined, err: unknown): never {
@@ -190,8 +242,8 @@ function geminiFailed(model: string, status: number | undefined, err: unknown): 
     throw new HttpsError('resource-exhausted', 'The free reader is busy. Wait a minute and read the card again.', { reason: 'gemini-rate' });
   }
   const message =
-    status === 503 || status === 500
-      ? 'Gemini is overloaded right now. Read the card again in a minute.'
+    status === 503 || status === 500 || status === 504
+      ? 'Gemini is overloaded right now. Read the card again in a few minutes.'
       : `The free reader is not working right now (Gemini error ${status ?? 'unknown'}).`;
   throw new HttpsError('unavailable', message, { reason: 'gemini', status: status ?? null });
 }

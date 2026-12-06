@@ -10,6 +10,12 @@ describe('cropsFromReader', () => {
     expect(crops[1]!.height).toBeCloseTo(0.53);
   });
 
+  it('accepts photo numbers from 0, missing numbers and 0-1 boxes', () => {
+    expect(cropsFromReader([{ photo: 0, box: [100, 200, 600, 900] }], 1)[0]).not.toBeNull();
+    expect(cropsFromReader([{ box: [100, 200, 600, 900] }], 1)[0]).not.toBeNull();
+    expect(cropsFromReader([{ photo: 1, box: [0.1, 0.2, 0.6, 0.9] }], 1)[0]!.x).toBeCloseTo(0.185);
+  });
+
   it('ignores junk, bad indexes, tiny boxes and nearly whole photos', () => {
     expect(cropsFromReader('x', 1)).toEqual([null]);
     expect(cropsFromReader([{ photo: 3, box: [0, 0, 500, 500] }], 1)).toEqual([null]);

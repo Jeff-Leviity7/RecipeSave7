@@ -34,6 +34,7 @@ export function recipeSchema(types: readonly string[]) {
       suggestedTypes: {
         type: 'array',
         items: types.length ? { type: 'string', enum: [...types] } : { type: 'string' },
+        maxItems: 2,
         description: 'One or two recipe types from the list, best first.',
       },
       uncertainWords: strList(
@@ -43,6 +44,7 @@ export function recipeSchema(types: readonly string[]) {
       handwritten: { type: 'boolean', description: 'True if most of the text is handwritten.' },
       photoCrops: {
         type: 'array',
+        maxItems: 4,
         description: 'One entry per photo: where the recipe card, or the recipe on the page, is in that photo.',
         items: {
           type: 'object',
@@ -81,5 +83,6 @@ Transcribe faithfully:
 - In photoCrops, give for every photo the box around the whole recipe card, or on a book page around
   this recipe (title to last line, with any notes beside it). Leave out the table, hands and background.
   If the card or recipe fills the photo, give the whole photo: [0, 0, 1000, 1000].
+- Never repeat lines. Stop when the text on the card ends.
 
 Return only the JSON object that matches the schema.`;
